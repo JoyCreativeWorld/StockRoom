@@ -53,6 +53,41 @@ async function ensureStagingTables() {
     `);
 }
 
+async function performStagingLogin(rawEmail?: unknown) {
+    await ensureStagingTables();
+    const email = String(rawEmail || 'team@stockroom.local').trim().toLowerCase();
+
+    const userResult = await pool.query(
+        'SELECT id, email, name, role, created_at FROM staging_users WHERE email = $1',
+        [email]
+    );
+
+    let user = userResult.rows[0];
+    if (!user) {
+        const derivedName = email.split('@')[0] || 'Team Member';
+        const inserted = await pool.query(
+            `INSERT INTO staging_users (email, name, role)
+             VALUES ($1, $2, 'member')
+             ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email
+             RETURNING id, email, name, role, created_at`,
+            [email, derivedName]
+        );
+        user = inserted.rows[0];
+    }
+
+    const itemsResult = await pool.query(
+        'SELECT id, sku, name, quantity, location, updated_at FROM stock_items ORDER BY id ASC'
+    );
+
+    return {
+        message: 'Logged in to StockRoom staging',
+        authenticated: true,
+        user,
+        dataCount: itemsResult.rows.length,
+        records: itemsResult.rows,
+    };
+}
+
 app.get('/health', (_req, res) => {
     res.json({
         message: 'StockRoom Backend is running!',
@@ -77,40 +112,22 @@ app.get('/db-test', async (_req, res) => {
     }
 });
 
+app.get('/api/auth/login', async (req, res) => {
+    try {
+        const payload = await performStagingLogin(req.query?.email);
+        res.json(payload);
+    } catch (error) {
+        console.error('Staging login failed:', error);
+        res.status(500).json({
+            message: 'Staging login failed',
+        });
+    }
+});
+
 app.post('/api/auth/login', async (req, res) => {
     try {
-        await ensureStagingTables();
-        const email = String(req.body?.email || 'team@stockroom.local').trim().toLowerCase();
-
-        const userResult = await pool.query(
-            'SELECT id, email, name, role, created_at FROM staging_users WHERE email = $1',
-            [email]
-        );
-
-        let user = userResult.rows[0];
-        if (!user) {
-            const derivedName = email.split('@')[0] || 'Team Member';
-            const inserted = await pool.query(
-                `INSERT INTO staging_users (email, name, role)
-                 VALUES ($1, $2, 'member')
-                 ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email
-                 RETURNING id, email, name, role, created_at`,
-                [email, derivedName]
-            );
-            user = inserted.rows[0];
-        }
-
-        const itemsResult = await pool.query(
-            'SELECT id, sku, name, quantity, location, updated_at FROM stock_items ORDER BY id ASC'
-        );
-
-        res.json({
-            message: 'Logged in to StockRoom staging',
-            authenticated: true,
-            user,
-            dataCount: itemsResult.rows.length,
-            records: itemsResult.rows,
-        });
+        const payload = await performStagingLogin(req.body?.email);
+        res.json(payload);
     } catch (error) {
         console.error('Staging login failed:', error);
         res.status(500).json({
